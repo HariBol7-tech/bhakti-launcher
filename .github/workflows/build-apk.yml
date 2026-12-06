@@ -14,10 +14,27 @@ jobs:
 
       - name: Unpack Bhakti Launcher bundle
         run: |
-          BUNDLE=$(ls -1 *bhakti-project-bundle*.txt | head -n 1)
-          echo "Unpacking: $BUNDLE"
-          base64 -d "$BUNDLE" > project.zip
-          unzip -o project.zip
+          python3 - << 'EOF'
+          import base64, glob, re, zipfile
+
+          bundle = sorted(glob.glob("*bhakti-project-bundle*.txt"))[0]
+          raw = open(bundle, "rb").read()
+          print(f"Bundle: {bundle} ({len(raw)} bytes)")
+          print(f"Preview: {raw[:60]!r}")
+
+          if raw.startswith(b"PK\x03\x04"):
+              open("project.zip", "wb").write(raw)
+          else:
+              cleaned = re.sub(rb"[^A-Za-z0-9+/=]", b"", raw)
+              pad = (-len(cleaned)) % 4
+              if pad:
+                  cleaned += b"=" * pad
+              open("project.zip", "wb").write(base64.b64decode(cleaned))
+
+          with zipfile.ZipFile("project.zip") as zf:
+              zf.extractall(".")
+              print(f"Extracted {len(zf.namelist())} files successfully!")
+          EOF
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -47,4 +64,3 @@ jobs:
         with:
           name: bhakti-launcher-debug-apk
           path: bhakti-launcher/app/build/outputs/apk/debug/app-debug.apk
-          
