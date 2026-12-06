@@ -14,23 +14,58 @@ jobs:
 
       - name: Unpack Bhakti Launcher bundle
         run: |
+          pip install --quiet pypdf
           python3 - << 'EOF'
-          import base64, glob, re, zipfile
+          import base64, glob, io, re, zipfile
 
           bundle = sorted(glob.glob("*bhakti-project-bundle*.txt"))[0]
           raw = open(bundle, "rb").read()
           print(f"Bundle: {bundle} ({len(raw)} bytes)")
-          print(f"Preview: {raw[:60]!r}")
 
           if raw.startswith(b"PK\x03\x04"):
-              open("project.zip", "wb").write(raw)
+              zip_bytes = raw
           else:
-              cleaned = re.sub(rb"[^A-Za-z0-9+/=]", b"", raw)
-              pad = (-len(cleaned)) % 4
-              if pad:
-                  cleaned += b"=" * pad
-              open("project.zip", "wb").write(base64.b64decode(cleaned))
+              if raw.startswith(b"%PDF-"):
+                  from pypdf import PdfReader
+                  reader = PdfReader(io.BytesIO(raw))
+                  print(f"Detected PDF wrapper with {len(reader.pages)} pages — extracting text...")
+                  text = "\n".join((p.extract_text() or "") for p in reader.pages)
+              else:
+                  text = raw.decode("utf-8", errors="ignore")
 
+              def try_decode(b64_str):
+                  if "UEsDBBQAAAAI" in b64_str:
+                      b64_str = b64_str[b64_str.index("UEsDBBQAAAAI"):]
+                  pad = (-len(b64_str)) % 4
+                  if pad:
+                      b64_str += "=" * pad
+                  data = base64.b64decode(b64_str)
+                  with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                      if zf.testzip() is None:
+                          return data
+                  return None
+
+              # Strategy 1: clean all non-base64 characters
+              zip_bytes = try_decode(re.sub(r"[^A-Za-z0-9+/=]", "", text))
+
+              # Strategy 2: skip any PDF page headers/footers/numbers
+              if zip_bytes is None:
+                  kept = []
+                  for line in text.splitlines():
+                      s = line.strip()
+                      if not s or re.fullmatch(r"\d+(\s*/\s*\d+)?", s):
+                          continue
+                      if any(ch in s for ch in (" ", "-", ":", ".")):
+                          continue
+                      if re.fullmatch(r"[A-Za-z0-9+/=]+", s):
+                          kept.append(s)
+                  zip_bytes = try_decode("".join(kept))
+
+              if zip_bytes is None:
+                  print("First 300 chars extracted:", repr(text[:300]))
+                  raise RuntimeError("Could not recover valid ZIP from PDF text.")
+
+          open("project.zip", "wb").write(zip_bytes)
           with zipfile.ZipFile("project.zip") as zf:
               zf.extractall(".")
               print(f"Extracted {len(zf.namelist())} files successfully!")
