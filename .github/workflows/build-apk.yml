@@ -18,7 +18,7 @@ jobs:
           python3 - << 'EOF'
           import base64, glob, io, re, zipfile
 
-          bundle = sorted(glob.glob("*bhakti-project-bundle*.txt"))[0]
+          bundle = sorted(glob.glob("*bhakti-project-bundle*.txt"))[-1]
           raw = open(bundle, "rb").read()
           print(f"Bundle: {bundle} ({len(raw)} bytes)")
 
@@ -45,10 +45,8 @@ jobs:
                           return data
                   return None
 
-              # Strategy 1: clean all non-base64 characters
-              zip_bytes = try_decode(re.sub(r"[^A-Za-z0-9+/=]", "", text))
+              zip_bytes = try_decode(re.sub(rb"[^A-Za-z0-9+/=]", "", text))
 
-              # Strategy 2: skip any PDF page headers/footers/numbers
               if zip_bytes is None:
                   kept = []
                   for line in text.splitlines():
@@ -81,6 +79,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.6.0'
+
+      - name: Ensure Android SDK Platform 37 is installed
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -n "$SDK_ROOT" ] && command -v sdkmanager >/dev/null 2>&1; then
+            yes | sdkmanager --sdk_root="$SDK_ROOT" "platforms;android-37" "build-tools;36.0.0" || true
+          fi
 
       - name: Pre-bundle Lightweight Thumbnail Vision Shield (Optional)
         continue-on-error: true
