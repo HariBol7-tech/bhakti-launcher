@@ -85,6 +85,17 @@ jobs:
           with zipfile.ZipFile("project.zip") as zf:
               zf.extractall(".")
               print(f"Extracted {len(zf.namelist())} files successfully!")
+
+          # Fix AutoMirrored MenuBook import in MainActivity.kt
+          main_kt = "bhakti-launcher/app/src/main/java/org/bhaktios/launcher/MainActivity.kt"
+          if os.path.exists(main_kt):
+              src = open(main_kt, encoding="utf-8").read()
+              src = src.replace(
+                  "import androidx.compose.material.icons.outlined.MenuBook",
+                  "import androidx.compose.material.icons.automirrored.outlined.MenuBook",
+              )
+              open(main_kt, "w", encoding="utf-8").write(src)
+              print("Patched MenuBook import in MainActivity.kt")
           EOF
 
       - name: Set up JDK 21
@@ -122,3 +133,4 @@ jobs:
         with:
           name: bhakti-launcher-debug-apk
           path: bhakti-launcher/app/build/outputs/apk/debug/app-debug.apk
+
