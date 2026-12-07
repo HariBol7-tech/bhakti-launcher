@@ -16,52 +16,70 @@ jobs:
         run: |
           pip install --quiet pypdf
           python3 - << 'EOF'
-          import base64, glob, io, re, zipfile
+          import base64, glob, io, os, re, zipfile
 
-          bundle = sorted(glob.glob("*bhakti-project-bundle*.txt"))[-1]
-          raw = open(bundle, "rb").read()
-          print(f"Bundle: {bundle} ({len(raw)} bytes)")
+          print("Workspace files:", sorted(os.listdir(".")))
+          candidates = sorted(
+              glob.glob("*bhakti-project-bundle*")
+              + glob.glob("*.pdf")
+              + glob.glob("*.txt")
+              + glob.glob("*.zip")
+          )
+          candidates = list(dict.fromkeys(candidates))
+          print("Candidate bundle files:", candidates)
+          if not candidates:
+              raise RuntimeError("No bundle file found in repository root.")
 
-          if raw.startswith(b"PK\x03\x04"):
-              zip_bytes = raw
-          else:
+          def try_decode(b64_str):
+              for marker in ("UEsDBBQAAAAIAEiPhl09VBUXWgg", "UEsDBBQAAAAI"):
+                  if marker in b64_str:
+                      b64_str = b64_str[b64_str.index(marker):]
+                      break
+              pad = (-len(b64_str)) % 4
+              if pad:
+                  b64_str += "=" * pad
+              data = base64.b64decode(b64_str)
+              with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                  if zf.testzip() is None:
+                      return data
+              return None
+
+          zip_bytes = None
+          for bundle in candidates:
+              raw = open(bundle, "rb").read()
+              print(f"Trying {bundle} ({len(raw)} bytes), head={raw[:40]!r}")
+              if raw.startswith(b"PK\x03\x04"):
+                  with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                      if zf.testzip() is None:
+                          zip_bytes = raw
+                          break
               if raw.startswith(b"%PDF-"):
                   from pypdf import PdfReader
                   reader = PdfReader(io.BytesIO(raw))
-                  print(f"Detected PDF wrapper with {len(reader.pages)} pages — extracting text...")
+                  print(f"PDF pages: {len(reader.pages)}")
                   text = "\n".join((p.extract_text() or "") for p in reader.pages)
               else:
                   text = raw.decode("utf-8", errors="ignore")
 
-              def try_decode(b64_str):
-                  if "UEsDBBQAAAAI" in b64_str:
-                      b64_str = b64_str[b64_str.index("UEsDBBQAAAAI"):]
-                  pad = (-len(b64_str)) % 4
-                  if pad:
-                      b64_str += "=" * pad
-                  data = base64.b64decode(b64_str)
-                  with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                      if zf.testzip() is None:
-                          return data
-                  return None
+              zip_bytes = try_decode(re.sub(r"[^A-Za-z0-9+/=]", "", text))
+              if zip_bytes is not None:
+                  break
 
-              zip_bytes = try_decode(re.sub(rb"[^A-Za-z0-9+/=]", "", text))
+              kept = []
+              for line in text.splitlines():
+                  s = line.strip()
+                  if not s or re.fullmatch(r"\d+(\s*/\s*\d+)?", s):
+                      continue
+                  if any(ch in s for ch in (" ", "-", ":", ".")):
+                      continue
+                  if re.fullmatch(r"[A-Za-z0-9+/=]+", s):
+                      kept.append(s)
+              zip_bytes = try_decode("".join(kept))
+              if zip_bytes is not None:
+                  break
 
-              if zip_bytes is None:
-                  kept = []
-                  for line in text.splitlines():
-                      s = line.strip()
-                      if not s or re.fullmatch(r"\d+(\s*/\s*\d+)?", s):
-                          continue
-                      if any(ch in s for ch in (" ", "-", ":", ".")):
-                          continue
-                      if re.fullmatch(r"[A-Za-z0-9+/=]+", s):
-                          kept.append(s)
-                  zip_bytes = try_decode("".join(kept))
-
-              if zip_bytes is None:
-                  print("First 300 chars extracted:", repr(text[:300]))
-                  raise RuntimeError("Could not recover valid ZIP from PDF text.")
+          if zip_bytes is None:
+              raise RuntimeError("Found candidate files, but none decoded into a valid ZIP.")
 
           open("project.zip", "wb").write(zip_bytes)
           with zipfile.ZipFile("project.zip") as zf:
@@ -87,20 +105,4 @@ jobs:
             yes | sdkmanager --sdk_root="$SDK_ROOT" "platforms;android-37" "build-tools;36.0.0" || true
           fi
 
-      - name: Pre-bundle Lightweight Thumbnail Vision Shield (Optional)
-        continue-on-error: true
-        run: |
-          mkdir -p bhakti-launcher/app/src/main/assets
-          curl -fL --retry 2 --max-time 60 \
-            -o bhakti-launcher/app/src/main/assets/thumbnail_safety.tflite \
-            "https://github.com/GantMan/nsfw_model/releases/download/1.2.0/mobilenet_v2_140_224.tflite" || rm -f bhakti-launcher/app/src/main/assets/thumbnail_safety.tflite
-
-      - name: Build Debug APK
-        working-directory: bhakti-launcher
-        run: gradle :app:assembleDebug --no-daemon
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: bhakti-launcher-debug-apk
-          path: bhakti-launcher/app/build/outputs/apk/debug/app-debug.apk
+      - name: Pre-bundle Lightweight Thumbnail Vision Shield (
